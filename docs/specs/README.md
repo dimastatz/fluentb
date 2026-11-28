@@ -16,6 +16,7 @@ One PRD per milestone. Each milestone ends in something demoable and keeps CI gr
 | M8  | [macOS distribution](m08-macos-distribution.md)        | Planned | M7         |
 | M9  | [Windows support](m09-windows.md)                      | Planned | M8         |
 | M10 | [Linux support](m10-linux.md)                          | Planned | M8         |
+| M11 | [Rewrite with Claude Code or Codex](m11-cli-rewrite-engines.md) | Planned | M5, M6 |
 
 ## PRD template
 
@@ -27,7 +28,7 @@ criteria, Open questions.
 
 These apply to every milestone (see `CLAUDE.md`):
 
-- Audio and user text never leave the machine: transcription (Whisper) and rewrite (local LLM via llama.cpp) both run on-device.
+- Audio and user text never leave the machine: transcription (Whisper) and rewrite (local LLM via llama.cpp) both run on-device. The one exception is M11: a user who has Claude Code or Codex installed can explicitly opt in to rewriting through it, which sends the selected text to that provider. It is never the default and never chosen by `auto`; audio never leaves the machine.
 - Models are never bundled; they are downloaded and verified on first run (M6).
 - All side effects go through the `Facade` trait; the core stays pure.
 - Every design assumes several OS implementations. See [Platform architecture](#platform-architecture).

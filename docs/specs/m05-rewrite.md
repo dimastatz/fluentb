@@ -15,7 +15,7 @@ Implement the Rewrite hotkey: read the selected text in the focused app, rewrite
 
 ## Non-goals
 
-- Cloud or remote rewrite engines. These are out of scope permanently, not just for M5.
+- Cloud or remote rewrite engines. Out of scope for M5. M11 later added one opt-in exception: rewriting through an installed Claude Code or Codex CLI.
 - Interactive diff or preview UI (possible later).
 - Multi-turn or chat-style editing.
 - Model download (M6). M5 loads a GGUF model from a configured local path.

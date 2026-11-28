@@ -12,7 +12,7 @@ fluentb is a system-tray app that makes writing faster and clearer in any applic
 Key constraints from the product description:
 
 - **Local transcription.** Speech-to-text runs on-device with Whisper. Audio must never leave the user's machine; don't add network calls that send audio anywhere.
-- **Local rewrite.** Rewriting runs on-device with a local LLM (llama.cpp, GGUF models). User text must never leave the machine; no cloud rewrite engines.
+- **Local rewrite.** Rewriting runs on-device with a local LLM (llama.cpp, GGUF models) by default. User text must never leave the machine, with one exception (spec M11): the user may explicitly opt in to rewriting through an installed Claude Code or Codex CLI. That is never the default or `auto`, needs consent, and passes text only over the CLI's stdin. fluentb itself still makes no network calls with user text.
 - **Models are downloaded on first run**, never bundled. The only allowed network traffic is model downloads and the update check. Specs live in `docs/specs/`.
 - **Written in Rust.**
 - **Lives in the system tray** and should stay out of the way: no main window, minimal UI, low idle resource use.
