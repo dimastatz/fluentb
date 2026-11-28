@@ -1,10 +1,13 @@
 //! [`Facade`] for macOS, built from the other modules in this directory.
 
+use super::cli_rewriter;
+use super::engine::Engine;
 use super::recorder::Recording;
-use super::rewriter::Rewriter;
 use super::transcriber::Transcriber;
 use super::{insert, launch_agent_path, notify, permissions, selection, MainRequest};
-use crate::config::{self, Config, Language, Rewrite, RewriteModel, Style, WhisperModel};
+use crate::config::{
+    self, CliModel, CliTool, Config, Language, Rewrite, RewriteEngine, Style, WhisperModel,
+};
 use crate::download::format_size;
 use crate::facade::{
     Audio, Cue, Facade, FacadeError, Hotkey, HotkeyBinding, InputEvent, ModelStatus, Replacement,
@@ -15,6 +18,7 @@ use crate::models::{self, Kind, Model};
 use crate::platform::bridge::{self, Route, Signal, Wait};
 use crate::platform::timers::{self, Timers};
 use crate::platform::{keymap, login};
+use crate::rewrite::cli::{self, Failure};
 use crate::tray::menu::MenuAction;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,7 +41,9 @@ pub struct Setup {
     pub cancel: Arc<AtomicBool>,
     pub proxy: EventLoopProxy<MainRequest>,
     pub speech: WhisperModel,
-    pub rewrite: RewriteModel,
+    pub rewrite: RewriteEngine,
+    /// The CLIs found at startup, which the rewrite menu offers.
+    pub clis: Vec<CliTool>,
     /// Queues a model for the download thread.
     pub downloads: mpsc::Sender<Model>,
     pub models_dir: Option<PathBuf>,
@@ -51,7 +57,7 @@ pub struct MacFacade {
     hotkeys: Vec<(u32, Hotkey)>,
     recording: Option<Recording>,
     transcriber: Transcriber,
-    rewriter: Rewriter,
+    rewriter: Engine,
     timers: Timers,
 }
 
@@ -59,9 +65,9 @@ impl MacFacade {
     pub fn new(config: &Config, setup: Setup) -> Self {
         Self {
             transcriber: Transcriber::new(setup.speech, &config.dictation.language),
-            rewriter: Rewriter::new(setup.rewrite, &config.rewrite),
+            rewriter: Engine::new(&setup.rewrite, &config.rewrite),
             language: config.dictation.language.clone(),
-            rewrite_config: config.rewrite,
+            rewrite_config: config.rewrite.clone(),
             setup,
             hotkeys: Vec::new(),
             recording: None,
@@ -82,6 +88,7 @@ impl MacFacade {
             MenuAction::FixPermission(permission) => permissions::open_settings(permission),
             MenuAction::RemoveUnusedModels => self.remove_unused_models(),
             MenuAction::SelectModel(model) => return Some(self.select(model)),
+            MenuAction::SelectCli(model) => return self.select_cli(&model),
             MenuAction::SelectStyle(style) => self.select_style(style),
             MenuAction::ToggleLaunchAtLogin => self.toggle_launch_at_login(),
             MenuAction::RevealLogs => reveal_logs(),
@@ -100,8 +107,8 @@ impl MacFacade {
                 ("dictation", Kind::Speech)
             }
             Model::Rewrite(rewrite) => {
-                self.setup.rewrite = rewrite;
-                self.rewriter = Rewriter::new(rewrite, &self.rewrite_config);
+                self.setup.rewrite = RewriteEngine::Local(rewrite);
+                self.rewriter = Engine::new(&self.setup.rewrite, &self.rewrite_config);
                 ("rewrite", Kind::Rewrite)
             }
         };
@@ -113,10 +120,7 @@ impl MacFacade {
         ) {
             notify::show(&format!("Couldn't save the model choice: {reason}"));
         }
-        let _ = self.setup.proxy.send_event(MainRequest::Models {
-            speech: Model::Whisper(self.setup.speech),
-            rewrite: Model::Rewrite(self.setup.rewrite),
-        });
+        self.send_models();
         let status = if self.is_installed(model) {
             self.ready(model);
             ModelStatus::Ready
@@ -125,6 +129,47 @@ impl MacFacade {
             ModelStatus::Downloading { percent: 0 }
         };
         InputEvent::ModelChanged(kind, status)
+    }
+
+    /// Switches rewriting to an installed CLI, after the user agrees to send text to its
+    /// provider (asked once per tool). Returns `None`, leaving the engine as it was, if
+    /// the CLI is missing or the user says no.
+    fn select_cli(&mut self, model: &CliModel) -> Option<InputEvent> {
+        let tool = model.tool;
+        let config_path = self.setup.config_path.clone();
+        self.setup.clis = cli_rewriter::detect(&self.rewrite_config);
+        let switched = if self.setup.clis.contains(&tool) {
+            cli_rewriter::consented(config_path.as_deref(), tool)
+                || cli_rewriter::ask_consent(config_path.as_deref(), tool)
+        } else {
+            notify::show(&cli::message(model, Failure::NotInstalled));
+            false
+        };
+        if switched {
+            tracing::info!(engine = tool.id(), "rewrite engine");
+            self.setup.rewrite = RewriteEngine::Cli(model.clone());
+            self.rewriter = Engine::new(&self.setup.rewrite, &self.rewrite_config);
+            if let Err(reason) = save_setting(
+                config_path.as_deref(),
+                "rewrite",
+                "model",
+                &model.to_string(),
+            ) {
+                notify::show(&format!("Couldn't save the model choice: {reason}"));
+            }
+        }
+        // Also after a refusal: the menu ticked the item when it was clicked.
+        self.send_models();
+        switched.then_some(InputEvent::ModelChanged(Kind::Rewrite, ModelStatus::Ready))
+    }
+
+    /// Tells the menu which models are in use and which CLIs it can offer.
+    fn send_models(&self) {
+        let _ = self.setup.proxy.send_event(MainRequest::Models {
+            speech: Model::Whisper(self.setup.speech),
+            rewrite: self.setup.rewrite.clone(),
+            clis: self.setup.clis.clone(),
+        });
     }
 
     /// Switches the rewrite style: saves it in the config and applies it from the next
@@ -164,11 +209,12 @@ impl MacFacade {
         }
     }
 
-    fn in_use(&self) -> [Model; 2] {
-        [
-            Model::Whisper(self.setup.speech),
-            Model::Rewrite(self.setup.rewrite),
-        ]
+    /// The downloaded models in use; a CLI engine uses none.
+    fn in_use(&self) -> Vec<Model> {
+        [Model::Whisper(self.setup.speech)]
+            .into_iter()
+            .chain(self.setup.rewrite.local().map(Model::Rewrite))
+            .collect()
     }
 
     fn is_installed(&self, model: Model) -> bool {

@@ -1,6 +1,6 @@
 # M11 — Rewrite with Claude Code or Codex
 
-**Status:** Planned
+**Status:** In review (manual checklist pending)
 
 ## Summary
 
@@ -150,7 +150,42 @@ Many fluentb users already have an AI coding CLI installed: Anthropic's Claude C
 - [ ] With Wi-Fi off, a cloud rewrite fails with a clear notification and the original text is intact.
 - [ ] No rewrite text appears in fluentb's logs or in Claude Code's session history.
 - [ ] The same works with `codex`.
-- [ ] Coverage stays ≥ 95%.
+- [x] Coverage stays ≥ 95%.
+
+## Implementation notes
+
+Decisions made while building M11, where they differ from the plan above:
+
+- **No new `Facade` methods.** Choosing a model from the menu was already handled inside the adapter (`MenuAction::SelectModel`), so `MenuAction::SelectCli` is too. Detection and the consent dialog are adapter code (`platform/macos/cli_rewriter.rs`) built on the pure `rewrite::cli`. The only core change is `ModelStatus::Unavailable(reason)`.
+- **No silent fallback to a local model.** When the config names a CLI engine that isn't installed, or that the user hasn't agreed to yet, fluentb doesn't fall back to the local default, because that would quietly start a 1.1 GB download. The rewrite status is `Unavailable` instead, and the Rewrite hotkey answers with the reason: "Claude Code wasn't found…", or "…needs your OK first: choose Claude Sonnet again from the Rewrite model menu". A CLI that disappears after startup makes the rewrite fail with the same "wasn't found" message.
+- **Visible indicator:** while a cloud engine is active, the menu's hotkey line reads "Rewrite: ⇧⌘R — Claude Sonnet (cloud)", instead of the status line, which changes with every recording.
+- **Detection** runs at startup and whenever a cloud model is chosen, not when the menu opens (the tray crate has no menu-opened event).
+- **Stopping:** Esc and the timeout kill the CLI process (`Child::kill`, SIGKILL), with no SIGTERM first. The CLI holds no state worth saving.
+- **Consent:** an `osascript` `display dialog` with "Cancel" and "Use Claude" buttons. A yes is stored as `cloud_rewrite_consent_<tool>` next to the config. Refusing leaves the engine unchanged and resets the menu's check mark.
+- **Child process:**
+  - It runs in a fresh `0700` temporary folder that is removed afterwards.
+  - Its environment has only the login, locale, proxy, certificate and `ANTHROPIC_`/`CLAUDE_`/`OPENAI_`/`CODEX_` variables (`cli::child_env`).
+  - `PATH` starts with the executable's folder, so an npm-installed CLI finds `node`.
+  - For Claude Code, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` keep it from making other network calls.
+- **Checked against Claude Code 2.1.325:**
+  - The planned flags work as written, including `--setting-sources ""` with an existing login and a stripped environment, and the `haiku` alias.
+  - A short rewrite takes about 3 s with `claude-haiku`.
+  - Errors are printed on **stdout**, with exit code 1 (for example "Not logged in · Please run /login"), so `cli::classify` reads stdout and stderr together, and `--output-format text` was enough.
+  - The `#[ignore]` test `rewrites_with_claude` passes.
+- **Codex** uses `codex exec --sandbox read-only --skip-git-repo-check --color never --output-last-message <file> [-m <model>] -`, with the whole prompt on stdin. It is still unverified, because Codex isn't installed on the development machine. Whether it saves sessions under `~/.codex` is also unchecked.
+- **Not done:** `claude-sonnet` and `claude-haiku` weren't added to the `eval/rewrite/` run.
+
+## Manual checklist
+
+- [ ] With `claude` installed, "Rewrite model ▸" shows the Cloud section; with it renamed away and fluentb restarted, it doesn't.
+- [ ] Choosing "Claude Sonnet (cloud)" shows the consent dialog; Cancel keeps the local model checked; "Use Claude" switches, and the hotkey line says "(cloud)".
+- [ ] After a restart, the cloud engine is still selected and no dialog appears.
+- [ ] Rewrite with `claude-sonnet` replaces the selection in Slack, Gmail, VS Code and Notes.
+- [ ] Esc during a cloud rewrite stops it and inserts nothing; `ps` shows no leftover `claude` process.
+- [ ] With Wi-Fi off, a cloud rewrite says it couldn't reach Claude and leaves the text alone.
+- [ ] Deleting `cloud_rewrite_consent_claude` and restarting makes Rewrite say it needs your OK first.
+- [ ] The log has `cli rewrite` lines with timings only, and `~/.claude/projects` has no new session.
+- [ ] The same with `codex`.
 
 ## Open questions
 

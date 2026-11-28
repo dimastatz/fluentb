@@ -13,12 +13,16 @@ mod warning;
 pub use edit::set_string;
 pub use load::{default_path, load, path_for, DEFAULT_FILE};
 pub use parse::parse;
-pub use values::{Choice, DictationMode, Language, ModelSize, RewriteModel, Style, WhisperModel};
+pub use values::{
+    Choice, CliModel, CliTool, DictationMode, Language, ModelSize, RewriteEngine, RewriteModel,
+    Style, WhisperModel,
+};
 pub use warning::ConfigWarning;
 
 use crate::accelerator::{Accelerator, Key, Modifier};
 use crate::facade::{Hotkey, HotkeyBinding};
 use crate::platform::Os;
+use std::path::PathBuf;
 
 /// Every user-configurable setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,21 +53,39 @@ impl Dictation {
     pub const DEFAULT_MAX_RECORDING_SECONDS: u32 = 120;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewrite {
     pub style: Style,
-    pub model: Choice<RewriteModel>,
+    /// A local model, or an installed CLI such as Claude Code (opt-in; sends text to
+    /// its provider).
+    pub model: Choice<RewriteEngine>,
     /// Keep the model in memory instead of unloading it when idle.
     pub keep_loaded: bool,
     /// Minutes without a rewrite before the model is unloaded to free memory.
     pub unload_after_minutes: u32,
     /// Longer selections are refused rather than rewritten.
     pub max_characters: usize,
+    /// Where the `claude` executable is, if fluentb can't find it by itself.
+    pub claude_path: Option<PathBuf>,
+    /// Where the `codex` executable is, if fluentb can't find it by itself.
+    pub codex_path: Option<PathBuf>,
+    /// A rewrite through a CLI is stopped after this many seconds.
+    pub cli_timeout_seconds: u32,
 }
 
 impl Rewrite {
     pub const DEFAULT_UNLOAD_AFTER_MINUTES: u32 = 1;
     pub const DEFAULT_MAX_CHARACTERS: usize = 4_000;
+    pub const DEFAULT_CLI_TIMEOUT_SECONDS: u32 = 30;
+
+    /// The configured path of `tool`'s executable, if any.
+    #[must_use]
+    pub fn cli_path(&self, tool: CliTool) -> Option<&PathBuf> {
+        match tool {
+            CliTool::Claude => self.claude_path.as_ref(),
+            CliTool::Codex => self.codex_path.as_ref(),
+        }
+    }
 }
 
 impl Config {
@@ -85,6 +107,9 @@ impl Config {
                 keep_loaded: false,
                 unload_after_minutes: Rewrite::DEFAULT_UNLOAD_AFTER_MINUTES,
                 max_characters: Rewrite::DEFAULT_MAX_CHARACTERS,
+                claude_path: None,
+                codex_path: None,
+                cli_timeout_seconds: Rewrite::DEFAULT_CLI_TIMEOUT_SECONDS,
             },
         }
     }
@@ -135,6 +160,20 @@ mod tests {
                 assert_eq!(accelerator::parse("Cmd+Shift+D", os), Ok(hotkeys.dictate));
                 assert_eq!(accelerator::parse("Cmd+Shift+R", os), Ok(hotkeys.rewrite));
             });
+    }
+
+    #[test]
+    fn finds_each_tools_configured_path() {
+        let rewrite = Rewrite {
+            claude_path: Some("/a/claude".into()),
+            ..Config::defaults(Os::MacOs).rewrite
+        };
+
+        assert_eq!(
+            rewrite.cli_path(CliTool::Claude),
+            Some(&PathBuf::from("/a/claude"))
+        );
+        assert_eq!(rewrite.cli_path(CliTool::Codex), None);
     }
 
     #[test]

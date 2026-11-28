@@ -3,6 +3,7 @@
 use super::{Config, ConfigWarning, Dictation, Hotkeys, Rewrite};
 use crate::accelerator;
 use crate::platform::Os;
+use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 type Warnings = Vec<ConfigWarning>;
@@ -17,12 +18,15 @@ const DICTATION_KEYS: [&str; 5] = [
     "sounds",
     "max_recording_seconds",
 ];
-const REWRITE_KEYS: [&str; 5] = [
+const REWRITE_KEYS: [&str; 8] = [
     "style",
     "model",
     "keep_loaded",
     "unload_after_minutes",
     "max_characters",
+    "claude_path",
+    "codex_path",
+    "cli_timeout_seconds",
 ];
 
 /// Parses config file text. Never fails: a syntax error yields all defaults, and an
@@ -144,12 +148,34 @@ fn rewrite_settings(table: Option<&Table>, defaults: Rewrite) -> (Rewrite, Warni
         |value| positive(value, 100_000),
     );
 
+    let (claude_path, claude_path_warnings) = field(
+        table,
+        "rewrite.claude_path",
+        defaults.claude_path,
+        absolute_path,
+    );
+    let (codex_path, codex_path_warnings) = field(
+        table,
+        "rewrite.codex_path",
+        defaults.codex_path,
+        absolute_path,
+    );
+    let (cli_timeout_seconds, cli_timeout_warnings) = value_field(
+        table,
+        "rewrite.cli_timeout_seconds",
+        defaults.cli_timeout_seconds,
+        |value| positive(value, 10 * 60),
+    );
+
     let rewrite = Rewrite {
         style,
         model: rewrite_model,
         keep_loaded,
         unload_after_minutes,
         max_characters,
+        claude_path,
+        codex_path,
+        cli_timeout_seconds,
     };
     let warnings = [
         style_warnings,
@@ -157,6 +183,9 @@ fn rewrite_settings(table: Option<&Table>, defaults: Rewrite) -> (Rewrite, Warni
         keep_loaded_warnings,
         unload_warnings,
         max_characters_warnings,
+        claude_path_warnings,
+        codex_path_warnings,
+        cli_timeout_warnings,
     ]
     .concat();
     (rewrite, warnings)
@@ -223,6 +252,18 @@ fn value_field<T>(
     }
 }
 
+/// A path that starts at the root, such as `/opt/homebrew/bin/claude`.
+fn absolute_path(text: &str) -> Result<Option<PathBuf>, String> {
+    let path = Path::new(text);
+    if path.is_absolute() || text.starts_with('/') {
+        Ok(Some(path.to_path_buf()))
+    } else {
+        Err(format!(
+            "expected an absolute path, such as /usr/local/bin/claude, not \"{text}\""
+        ))
+    }
+}
+
 fn boolean(value: &Value) -> Result<bool, String> {
     match value {
         Value::Boolean(flag) => Ok(*flag),
@@ -261,7 +302,8 @@ mod tests {
     use super::*;
     use crate::accelerator::{Key, Modifier};
     use crate::config::{
-        Choice, DictationMode, Language, ModelSize, RewriteModel, Style, WhisperModel, DEFAULT_FILE,
+        Choice, CliModel, CliTool, DictationMode, Language, ModelSize, RewriteEngine, RewriteModel,
+        Style, WhisperModel, DEFAULT_FILE,
     };
 
     fn parse_mac(text: &str) -> (Config, Warnings) {
@@ -308,6 +350,9 @@ mod tests {
             keep_loaded = true
             unload_after_minutes = 30
             max_characters = 8000
+            claude_path = "/opt/homebrew/bin/claude"
+            codex_path = "/usr/local/bin/codex"
+            cli_timeout_seconds = 60
         "#;
 
         let (config, warnings) = parse_mac(text);
@@ -339,10 +384,13 @@ mod tests {
             config.rewrite,
             Rewrite {
                 style: Style::Concise,
-                model: Choice::Fixed(RewriteModel::Gemma3_4B),
+                model: Choice::Fixed(RewriteEngine::Local(RewriteModel::Gemma3_4B)),
                 keep_loaded: true,
                 unload_after_minutes: 30,
                 max_characters: 8000,
+                claude_path: Some("/opt/homebrew/bin/claude".into()),
+                codex_path: Some("/usr/local/bin/codex".into()),
+                cli_timeout_seconds: 60,
             }
         );
     }
@@ -400,6 +448,9 @@ mod tests {
             keep_loaded = "yes"
             unload_after_minutes = 0
             max_characters = 1.5
+            claude_path = "bin/claude"
+            codex_path = 7
+            cli_timeout_seconds = 601
         "#;
 
         let (config, warnings) = parse_mac(text);
@@ -429,7 +480,9 @@ mod tests {
                 ),
                 invalid(
                     "rewrite.model",
-                    "unknown rewrite model \"qwen2.5-3b\" (expected auto, qwen3-0.6b, qwen3-1.7b, qwen3-4b, or gemma3-4b)"
+                    "unknown rewrite model \"qwen2.5-3b\" (expected auto, qwen3-0.6b, qwen3-1.7b, \
+                     qwen3-4b, gemma3-4b, claude, claude-opus, claude-sonnet, claude-haiku, \
+                     claude-fable, claude:<model>, codex, or codex:<model>)"
                 ),
                 invalid("rewrite.keep_loaded", "expected true or false"),
                 invalid(
@@ -440,7 +493,30 @@ mod tests {
                     "rewrite.max_characters",
                     "expected a whole number from 1 to 100000"
                 ),
+                invalid(
+                    "rewrite.claude_path",
+                    "expected an absolute path, such as /usr/local/bin/claude, not \"bin/claude\""
+                ),
+                invalid("rewrite.codex_path", "expected a string"),
+                invalid(
+                    "rewrite.cli_timeout_seconds",
+                    "expected a whole number from 1 to 600"
+                ),
             ]
+        );
+    }
+
+    #[test]
+    fn reads_a_cli_rewrite_model() {
+        let (config, warnings) = parse_mac("[rewrite]\nmodel = \"claude-sonnet\"\n");
+
+        assert_eq!(warnings, []);
+        assert_eq!(
+            config.rewrite.model,
+            Choice::Fixed(RewriteEngine::Cli(CliModel {
+                tool: CliTool::Claude,
+                model: Some("sonnet".into()),
+            }))
         );
     }
 

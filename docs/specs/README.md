@@ -16,7 +16,7 @@ One PRD per milestone. Each milestone ends in something demoable and keeps CI gr
 | M8  | [macOS distribution](m08-macos-distribution.md)        | Planned | M7         |
 | M9  | [Windows support](m09-windows.md)                      | Planned | M8         |
 | M10 | [Linux support](m10-linux.md)                          | Planned | M8         |
-| M11 | [Rewrite with Claude Code or Codex](m11-cli-rewrite-engines.md) | Planned | M5, M6 |
+| M11 | [Rewrite with Claude Code or Codex](m11-cli-rewrite-engines.md) | In review | M5, M6 |
 
 ## PRD template
 

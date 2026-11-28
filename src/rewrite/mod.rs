@@ -1,7 +1,8 @@
 //! Rewrite helpers that need no model or OS: the prompt, the output cleanup, the
-//! selection limits, and when to unload the model. The engine itself lives in each
-//! platform adapter.
+//! selection limits, when to unload the model, and how to drive an installed CLI
+//! (`cli`). The engines themselves live in each platform adapter.
 
+pub mod cli;
 pub mod output;
 pub mod prompt;
 pub mod residency;

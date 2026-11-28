@@ -70,7 +70,7 @@ fn is_key_line(line: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{parse, Choice, RewriteModel, DEFAULT_FILE};
+    use crate::config::{parse, Choice, RewriteEngine, RewriteModel, DEFAULT_FILE};
     use crate::platform::Os;
 
     #[test]
@@ -79,9 +79,12 @@ mod tests {
 
         let (config, warnings) = parse(&edited, Os::MacOs);
         assert_eq!(warnings, []);
-        assert_eq!(config.rewrite.model, Choice::Fixed(RewriteModel::Gemma3_4B));
+        assert_eq!(
+            config.rewrite.model,
+            Choice::Fixed(RewriteEngine::Local(RewriteModel::Gemma3_4B))
+        );
         assert_eq!(edited.lines().count(), DEFAULT_FILE.lines().count());
-        assert!(edited.contains("# The local model that rewrites text"));
+        assert!(edited.contains("# The model that rewrites text"));
         assert!(
             edited.contains("[dictation]\n# auto"),
             "other sections untouched"

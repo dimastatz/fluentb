@@ -40,7 +40,7 @@ It is built in Rust, lives in your system tray, and stays out of your way: no ma
 
 ## Privacy
 
-Everything runs on your machine:
+By default, everything runs on your machine:
 
 - **Transcription** uses [Whisper](https://github.com/openai/whisper) through [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
 - **Rewrite** uses a local language model through [llama.cpp](https://github.com/ggerganov/llama.cpp).
@@ -50,6 +50,14 @@ Everything runs on your machine:
 
   Each file is checked against its published SHA-256 before use. The full list is in [`src/models.rs`](src/models.rs).
 - Logs record events and timings only, never what you said or wrote.
+
+### Optional: rewrite with Claude Code or Codex
+
+If [Claude Code](https://code.claude.com) or Codex is installed, the **Rewrite model** menu also lists cloud models: Claude Opus, Sonnet, Haiku and Fable, each CLI's default model, or a pinned model in `config.toml` (`claude-sonnet`, `claude:<model id>`, `codex`, `codex:<model id>`). This is off unless you choose it, and the first time you do, fluentb asks for your OK:
+
+- The text you select is **sent to Anthropic or OpenAI**, using your own Claude Code or Codex account. Dictation still never leaves your machine.
+- fluentb runs the CLI with every tool turned off, from an empty temporary folder, with the text on its standard input. Claude Code also doesn't save the session.
+- While a cloud model is active, the menu shows it next to the Rewrite hotkey, e.g. "Rewrite: ⇧⌘R — Claude Sonnet (cloud)".
 
 ## Project status
 
