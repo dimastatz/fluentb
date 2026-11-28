@@ -83,6 +83,32 @@ pub enum RewriteModel {
     Qwen3_1_7B,
 }
 
+/// An AI coding CLI that can rewrite text with its provider's cloud models. Opt-in:
+/// unlike the local models, it sends the selected text to that provider (spec M11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CliTool {
+    /// Anthropic's Claude Code (`claude`).
+    Claude,
+    /// OpenAI's Codex (`codex`).
+    Codex,
+}
+
+/// A rewrite through an installed CLI: the tool, and the model to ask it for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CliModel {
+    pub tool: CliTool,
+    /// Passed to the CLI as is, e.g. `sonnet` or `claude-sonnet-5-5`; `None` uses the
+    /// CLI's own default model. Always a valid [`CliModel::is_valid_model_id`].
+    pub model: Option<String>,
+}
+
+/// Which engine rewrites text: a local model, or an installed CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewriteEngine {
+    Local(RewriteModel),
+    Cli(CliModel),
+}
+
 /// The tone the rewrite engine aims for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -152,6 +178,136 @@ impl FromStr for RewriteModel {
                     "unknown rewrite model \"{text}\" \
                      (expected qwen3-0.6b, qwen3-1.7b, qwen3-4b, or gemma3-4b)"
                 )
+            })
+    }
+}
+
+impl CliTool {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    /// The executable's name, which also starts its config values.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// Model aliases with a config value of their own, such as `claude-opus`. The CLI
+    /// resolves each to the newest model of that family.
+    #[must_use]
+    pub const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["opus", "sonnet", "haiku", "fable"],
+            Self::Codex => &[],
+        }
+    }
+}
+
+impl CliModel {
+    /// Whether `id` may be passed to a CLI as a model name: 1–64 letters, digits,
+    /// `.`, `_` or `-`, starting with a letter or digit, so it can never be read as a
+    /// command-line flag.
+    #[must_use]
+    pub fn is_valid_model_id(id: &str) -> bool {
+        (1..=64).contains(&id.len())
+            && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    }
+}
+
+impl fmt::Display for CliModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tool = self.tool.id();
+        match self.model.as_deref() {
+            None => f.write_str(tool),
+            Some(alias) if self.tool.aliases().contains(&alias) => write!(f, "{tool}-{alias}"),
+            Some(model) => write!(f, "{tool}:{model}"),
+        }
+    }
+}
+
+impl FromStr for CliModel {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        CliTool::ALL
+            .into_iter()
+            .find_map(|tool| {
+                let id = tool.id();
+                let model = |model: &str| {
+                    Some(Ok(Self {
+                        tool,
+                        model: Some(model.to_owned()),
+                    }))
+                };
+                if text == id {
+                    return Some(Ok(Self { tool, model: None }));
+                }
+                if let Some(alias) = text
+                    .strip_prefix(id)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .filter(|alias| tool.aliases().contains(alias))
+                {
+                    return model(alias);
+                }
+                let pinned = text.strip_prefix(id)?.strip_prefix(':')?;
+                if Self::is_valid_model_id(pinned) {
+                    model(pinned)
+                } else {
+                    Some(Err(format!(
+                        "invalid model name \"{pinned}\" in \"{text}\" (use up to 64 letters, \
+                         digits, '.', '_' and '-', starting with a letter or digit)"
+                    )))
+                }
+            })
+            .unwrap_or_else(|| Err(format!("unknown CLI model \"{text}\"")))
+    }
+}
+
+impl RewriteEngine {
+    /// The local model, if this engine is one.
+    #[must_use]
+    pub const fn local(&self) -> Option<RewriteModel> {
+        match self {
+            Self::Local(model) => Some(*model),
+            Self::Cli(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for RewriteEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local(model) => model.fmt(f),
+            Self::Cli(model) => model.fmt(f),
+        }
+    }
+}
+
+impl FromStr for RewriteEngine {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let pinned = CliTool::ALL
+            .iter()
+            .any(|tool| text.starts_with(&format!("{}:", tool.id())));
+        text.parse()
+            .map(Self::Local)
+            .or_else(|_| text.parse().map(Self::Cli))
+            .map_err(|reason: String| {
+                if pinned {
+                    reason
+                } else {
+                    format!(
+                        "unknown rewrite model \"{text}\" (expected qwen3-0.6b, qwen3-1.7b, \
+                         qwen3-4b, gemma3-4b, claude, claude-opus, claude-sonnet, claude-haiku, \
+                         claude-fable, claude:<model>, codex, or codex:<model>)"
+                    )
+                }
             })
     }
 }
@@ -313,6 +469,10 @@ mod tests {
             .parse::<Choice<RewriteModel>>()
             .unwrap_err()
             .ends_with("(expected auto, qwen3-0.6b, qwen3-1.7b, qwen3-4b, or gemma3-4b)"));
+        assert!("big"
+            .parse::<Choice<RewriteEngine>>()
+            .unwrap_err()
+            .starts_with("unknown rewrite model \"big\" (expected auto, qwen3-0.6b,"));
     }
 
     #[test]
@@ -324,6 +484,103 @@ mod tests {
             .parse::<RewriteModel>()
             .unwrap_err()
             .starts_with("unknown rewrite model \"qwen2.5-3b\""));
+    }
+
+    fn cli(tool: CliTool, model: Option<&str>) -> CliModel {
+        CliModel {
+            tool,
+            model: model.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn parses_cli_models() {
+        let cases = [
+            ("claude", cli(CliTool::Claude, None)),
+            ("claude-opus", cli(CliTool::Claude, Some("opus"))),
+            ("claude-sonnet", cli(CliTool::Claude, Some("sonnet"))),
+            ("claude-haiku", cli(CliTool::Claude, Some("haiku"))),
+            ("claude-fable", cli(CliTool::Claude, Some("fable"))),
+            (
+                "claude:claude-sonnet-5-5",
+                cli(CliTool::Claude, Some("claude-sonnet-5-5")),
+            ),
+            ("codex", cli(CliTool::Codex, None)),
+            (
+                "codex:gpt-5.1_mini",
+                cli(CliTool::Codex, Some("gpt-5.1_mini")),
+            ),
+        ];
+
+        cases.into_iter().for_each(|(text, model)| {
+            assert_eq!(text.parse(), Ok(model.clone()), "{text}");
+            assert_eq!(model.to_string(), text);
+        });
+        assert_eq!(
+            "claude:opus".parse::<CliModel>().unwrap().to_string(),
+            "claude-opus",
+            "a pinned alias is the named model"
+        );
+    }
+
+    #[test]
+    fn rejects_cli_model_names_that_could_become_flags() {
+        [
+            "claude:--tools",
+            "claude:",
+            "codex:-m",
+            "claude:a b",
+            "codex:x;rm",
+        ]
+        .into_iter()
+        .chain([format!("claude:{}", "a".repeat(65)).leak() as &str])
+        .for_each(|text| {
+            let error = text.parse::<CliModel>().unwrap_err();
+            assert!(error.starts_with("invalid model name"), "{text}: {error}");
+            let error = text.parse::<RewriteEngine>().unwrap_err();
+            assert!(error.starts_with("invalid model name"), "{text}: {error}");
+        });
+        assert!(CliModel::is_valid_model_id(&"a".repeat(64)));
+        ["claude-gpt", "codex-opus", "claudex", "gemini", ""]
+            .into_iter()
+            .for_each(|text| {
+                assert_eq!(
+                    text.parse::<CliModel>(),
+                    Err(format!("unknown CLI model \"{text}\"")),
+                    "{text}"
+                );
+            });
+    }
+
+    #[test]
+    fn rewrite_engines_are_local_models_or_cli_models() {
+        assert_eq!(
+            "qwen3-4b".parse(),
+            Ok(RewriteEngine::Local(RewriteModel::Qwen3_4B))
+        );
+        assert_eq!(
+            "claude-haiku".parse(),
+            Ok(RewriteEngine::Cli(cli(CliTool::Claude, Some("haiku"))))
+        );
+        assert_eq!(
+            RewriteEngine::Local(RewriteModel::Gemma3_4B).local(),
+            Some(RewriteModel::Gemma3_4B)
+        );
+        assert_eq!(RewriteEngine::Cli(cli(CliTool::Codex, None)).local(), None);
+        assert_eq!(
+            RewriteEngine::Cli(cli(CliTool::Codex, Some("o4"))).to_string(),
+            "codex:o4"
+        );
+        assert_eq!(
+            RewriteEngine::Local(RewriteModel::Qwen3_0_6B).to_string(),
+            "qwen3-0.6b"
+        );
+        assert_eq!(
+            "qwen2.5-3b".parse::<RewriteEngine>().unwrap_err(),
+            "unknown rewrite model \"qwen2.5-3b\" (expected qwen3-0.6b, qwen3-1.7b, qwen3-4b, \
+             gemma3-4b, claude, claude-opus, claude-sonnet, claude-haiku, claude-fable, \
+             claude:<model>, codex, or codex:<model>)"
+        );
     }
 
     #[test]

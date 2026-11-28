@@ -48,6 +48,10 @@ pub enum ModelStatus {
     },
     /// The download failed; it is retried the next time fluentb starts.
     Failed(String),
+    /// A rewrite engine that needs no download can't be used, with a message for the
+    /// user saying why and what to do: an installed CLI wasn't found, or the user hasn't
+    /// agreed to send text to its provider yet.
+    Unavailable(String),
 }
 
 /// A timer the state manager can start. Starting one again replaces the pending one.
@@ -187,8 +191,9 @@ pub trait Facade {
     /// Returns the text selected in the focused app, or `None` if nothing is selected.
     fn selected_text(&mut self) -> Result<Option<String>>;
 
-    /// Rewrites text into clean, fluent, correctly styled text with a local model.
-    /// User text never leaves the machine.
+    /// Rewrites text into clean, fluent, correctly styled text with the configured
+    /// engine: a local model by default, so user text never leaves the machine, or an
+    /// installed CLI the user explicitly opted in to (spec M11).
     fn rewrite(&mut self, text: &str) -> Result<String>;
 
     /// Replaces the selection with `replacement` if it still holds `original`;

@@ -215,7 +215,11 @@ mod tests {
     #[test]
     #[ignore = "needs the rewrite model downloaded"]
     fn rewrites_with_a_real_model() {
-        let mut rewriter = rewriter(models::choose_rewrite(crate::config::Choice::Auto));
+        let mut rewriter = rewriter(
+            models::choose_rewrite(crate::config::Choice::Auto)
+                .local()
+                .unwrap(),
+        );
 
         let text = rewriter
             .rewrite(

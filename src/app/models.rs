@@ -72,6 +72,7 @@ impl Models {
                 feature(kind)
             )),
             ModelStatus::Failed(reason) => Some(failed(kind, reason)),
+            ModelStatus::Unavailable(reason) => Some(reason.clone()),
         }
     }
 }
@@ -85,8 +86,9 @@ pub fn announce(
     labels: &HotkeyLabels,
 ) -> Option<String> {
     match (before, after, kind) {
+        (before, ModelStatus::Unavailable(reason), _) if before != after => Some(reason.clone()),
         (ModelStatus::Ready, _, _)
-        | (_, ModelStatus::Downloading { .. }, _)
+        | (_, ModelStatus::Unavailable(_) | ModelStatus::Downloading { .. }, _)
         | (ModelStatus::Failed(_), ModelStatus::Failed(_), _) => None,
         (_, ModelStatus::Ready, Kind::Speech) => Some(format!(
             "Dictation is ready: press {}, speak, then press it again.",
@@ -213,6 +215,33 @@ mod tests {
             announce(Kind::Speech, &ModelStatus::Ready, &downloading, &labels()),
             None,
             "switching models starts a download quietly"
+        );
+    }
+
+    #[test]
+    fn an_unavailable_engine_explains_itself() {
+        let reason = "Claude Code wasn't found.";
+        let unavailable = ModelStatus::Unavailable(reason.into());
+        let models = Models::ready().with(Kind::Rewrite, unavailable.clone());
+
+        assert_eq!(
+            models
+                .blocked(State::Idle, &hotkey(Hotkey::Rewrite))
+                .as_deref(),
+            Some(reason)
+        );
+        assert_eq!(models.blocked(State::Idle, &hotkey(Hotkey::Dictate)), None);
+        assert_eq!(
+            announce(Kind::Rewrite, &ModelStatus::Ready, &unavailable, &labels()).as_deref(),
+            Some(reason)
+        );
+        assert_eq!(
+            announce(Kind::Rewrite, &unavailable, &unavailable, &labels()),
+            None
+        );
+        assert_eq!(
+            announce(Kind::Rewrite, &unavailable, &ModelStatus::Ready, &labels()).as_deref(),
+            Some("Rewrite is ready: select text and press ⇧⌘R.")
         );
     }
 

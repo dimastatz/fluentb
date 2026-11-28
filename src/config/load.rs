@@ -35,8 +35,13 @@ max_recording_seconds = 120
 # technical (structured and precise, with technical terms, for engineers and architects).
 # You can also pick it from the menu bar icon's "Rewrite style" menu.
 style = "neutral"
-# The local model that rewrites text: auto (qwen3-1.7b), qwen3-0.6b (smallest,
-# least accurate), qwen3-1.7b, qwen3-4b, or gemma3-4b. Larger models rewrite better.
+# The model that rewrites text. Local models run on this computer: auto
+# (qwen3-1.7b), qwen3-0.6b (smallest, least accurate), qwen3-1.7b, qwen3-4b, or
+# gemma3-4b. Larger models rewrite better.
+# If Claude Code or Codex is installed, you can opt in to rewriting with it instead:
+# claude-opus, claude-sonnet, claude-haiku, claude-fable, claude (its default model),
+# claude:<model id>, codex, or codex:<model id>. These SEND THE SELECTED TEXT to
+# Anthropic or OpenAI using your account, and ask for your OK the first time.
 model = "auto"
 # The model is unloaded after this many idle minutes, to free memory.
 unload_after_minutes = 1
@@ -44,6 +49,11 @@ unload_after_minutes = 1
 keep_loaded = false
 # Longer selections are not rewritten.
 max_characters = 4000
+# A rewrite with Claude Code or Codex is stopped after this many seconds.
+cli_timeout_seconds = 30
+# Where Claude Code or Codex is installed, if fluentb doesn't find it by itself:
+# claude_path = "/opt/homebrew/bin/claude"
+# codex_path = "/opt/homebrew/bin/codex"
 "#;
 
 const APP_DIR: &str = "fluentb";

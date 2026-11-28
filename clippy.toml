@@ -1,3 +1,5 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# Company and product names that doc comments spell as they're written, not as code.
+doc-valid-idents = ["OpenAI", ".."]

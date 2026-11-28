@@ -1,18 +1,21 @@
 //! The tray menu, built from the config and what the app is doing.
 
-use crate::config::{Config, Style};
+use crate::config::{CliModel, CliTool, Config, RewriteEngine, Style};
 use crate::download::format_size;
 use crate::facade::{Hotkey, Permission, TrayStatus};
 use crate::models::{self, Kind, Model};
 use crate::platform::Os;
+use crate::rewrite::cli;
 
 /// What a clickable menu entry does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     OpenConfig,
     Quit,
     /// Switch to this model, downloading it if needed.
     SelectModel(Model),
+    /// Rewrite through this CLI from now on, after asking for consent the first time.
+    SelectCli(CliModel),
     /// Rewrite in this style from now on.
     SelectStyle(Style),
     RemoveUnusedModels,
@@ -27,11 +30,12 @@ pub enum MenuAction {
 impl MenuAction {
     /// The id the platform menu reports when the entry is chosen.
     #[must_use]
-    pub fn id(self) -> String {
+    pub fn id(&self) -> String {
         match self {
             Self::OpenConfig => "open-config".into(),
             Self::Quit => "quit".into(),
             Self::SelectModel(model) => format!("model:{}", model.id()),
+            Self::SelectCli(model) => format!("cli:{model}"),
             Self::SelectStyle(style) => format!("style:{}", style.id()),
             Self::RemoveUnusedModels => "remove-unused-models".into(),
             Self::FixPermission(Permission::Microphone) => "fix:microphone".into(),
@@ -67,6 +71,12 @@ impl MenuAction {
                         .strip_prefix("style:")
                         .and_then(|name| name.parse().ok())
                         .map(Self::SelectStyle)
+                })
+                .or_else(|| {
+                    other
+                        .strip_prefix("cli:")
+                        .and_then(|name| name.parse().ok())
+                        .map(Self::SelectCli)
                 }),
         }
     }
@@ -108,7 +118,9 @@ pub struct MenuState {
     /// The model download in progress and its percentage.
     pub download: Option<(Kind, u8)>,
     pub speech: Model,
-    pub rewrite: Model,
+    pub rewrite: RewriteEngine,
+    /// The CLIs found on this machine, which the rewrite menu offers.
+    pub clis: Vec<CliTool>,
     pub style: Style,
     /// Permissions the user hasn't granted.
     pub missing: Vec<Permission>,
@@ -124,27 +136,33 @@ pub fn menu_model(config: &Config, state: &MenuState, os: Os) -> MenuModel {
         title: format!("⚠ {} not granted — Fix…", permission_name(*permission)),
     });
     let hotkeys = config.bindings().into_iter().map(|binding| {
+        // A cloud engine is always named, so it's never on without the user seeing it.
+        let engine = match (&state.rewrite, binding.hotkey) {
+            (RewriteEngine::Cli(model), Hotkey::Rewrite) => {
+                format!(" — {} (cloud)", cli::display_name(model))
+            }
+            _ => String::new(),
+        };
         MenuEntry::Label(format!(
-            "{}: {}",
+            "{}: {}{engine}",
             hotkey_name(binding.hotkey),
             binding.accelerator.display(os)
         ))
     });
-    let model_menus = [
-        ("Speech model", Kind::Speech, state.speech),
-        ("Rewrite model", Kind::Rewrite, state.rewrite),
-    ]
-    .into_iter()
-    .map(|(title, kind, current)| MenuEntry::Submenu {
-        title: title.to_owned(),
-        entries: models::of_kind(kind)
+    let speech_menu = MenuEntry::Submenu {
+        title: "Speech model".into(),
+        entries: models::of_kind(Kind::Speech)
             .map(|model| MenuEntry::Choice {
                 action: MenuAction::SelectModel(model),
                 title: model_title(model),
-                checked: model == current,
+                checked: model == state.speech,
             })
             .collect(),
-    });
+    };
+    let rewrite_menu = MenuEntry::Submenu {
+        title: "Rewrite model".into(),
+        entries: rewrite_entries(&state.rewrite, &state.clis),
+    };
     let style_menu = MenuEntry::Submenu {
         title: "Rewrite style".into(),
         entries: Style::ALL
@@ -176,9 +194,10 @@ pub fn menu_model(config: &Config, state: &MenuState, os: Os) -> MenuModel {
         entries: warnings
             .chain([MenuEntry::Separator])
             .chain(hotkeys)
-            .chain([MenuEntry::Separator])
-            .chain(model_menus)
             .chain([
+                MenuEntry::Separator,
+                speech_menu,
+                rewrite_menu,
                 style_menu,
                 MenuEntry::Action {
                     action: MenuAction::RemoveUnusedModels,
@@ -190,6 +209,41 @@ pub fn menu_model(config: &Config, state: &MenuState, os: Os) -> MenuModel {
             .chain(actions)
             .collect(),
     }
+}
+
+/// The rewrite models: the local ones, then a "Cloud" section with each detected CLI's
+/// models. A CLI model from the config that isn't offered there is listed too, so the
+/// current choice is always shown.
+fn rewrite_entries(current: &RewriteEngine, clis: &[CliTool]) -> Vec<MenuEntry> {
+    let local = models::of_kind(Kind::Rewrite).map(|model| MenuEntry::Choice {
+        action: MenuAction::SelectModel(model),
+        title: model_title(model),
+        checked: matches!(model, Model::Rewrite(local) if current.local() == Some(local)),
+    });
+    let offered: Vec<CliModel> = clis.iter().flat_map(|tool| cli::presets(*tool)).collect();
+    let configured = match current {
+        RewriteEngine::Cli(model) if !offered.contains(model) => Some(model.clone()),
+        _ => None,
+    };
+    let cloud: Vec<MenuEntry> = offered
+        .into_iter()
+        .chain(configured)
+        .map(|model| MenuEntry::Choice {
+            checked: RewriteEngine::Cli(model.clone()) == *current,
+            title: format!("{} (cloud)", cli::display_name(&model)),
+            action: MenuAction::SelectCli(model),
+        })
+        .collect();
+    let header = (!cloud.is_empty()).then(|| {
+        [
+            MenuEntry::Separator,
+            MenuEntry::Label("Cloud — sends the selected text to the provider".into()),
+        ]
+    });
+    local
+        .chain(header.into_iter().flatten())
+        .chain(cloud)
+        .collect()
 }
 
 /// The status line: what the app is doing, or the download in progress while idle.
@@ -262,6 +316,13 @@ mod tests {
     use super::*;
     use crate::config::{ModelSize, RewriteModel, WhisperModel};
 
+    fn claude(model: Option<&str>) -> CliModel {
+        CliModel {
+            tool: CliTool::Claude,
+            model: model.map(str::to_owned),
+        }
+    }
+
     const BASE_EN: Model = Model::Whisper(WhisperModel {
         size: ModelSize::Base,
         english_only: true,
@@ -273,7 +334,8 @@ mod tests {
             status: TrayStatus::Idle,
             download: None,
             speech: BASE_EN,
-            rewrite: QWEN,
+            rewrite: RewriteEngine::Local(RewriteModel::Qwen3_4B),
+            clis: Vec::new(),
             style: Style::Neutral,
             missing: Vec::new(),
             launch_at_login: false,
@@ -382,6 +444,84 @@ mod tests {
                     action: MenuAction::SelectModel(Model::Rewrite(RewriteModel::Gemma3_4B)),
                     title: "gemma3-4b (2.5 GB)".into(),
                     checked: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rewrite_menu_offers_detected_clis_in_a_cloud_section() {
+        let state = MenuState {
+            rewrite: RewriteEngine::Cli(claude(Some("sonnet"))),
+            clis: vec![CliTool::Claude, CliTool::Codex],
+            ..state()
+        };
+
+        let menu = menu_model(&Config::defaults(Os::MacOs), &state, Os::MacOs);
+
+        let rewrite = submenu(&menu, "Rewrite model");
+        assert_eq!(rewrite.len(), 4 + 2 + 6);
+        assert!(rewrite[..4]
+            .iter()
+            .all(|entry| matches!(entry, MenuEntry::Choice { checked: false, .. })));
+        let choice = |model: CliModel, title: &str| MenuEntry::Choice {
+            checked: model == claude(Some("sonnet")),
+            action: MenuAction::SelectCli(model),
+            title: title.into(),
+        };
+        assert_eq!(
+            rewrite[4..],
+            [
+                MenuEntry::Separator,
+                label("Cloud — sends the selected text to the provider"),
+                choice(claude(Some("opus")), "Claude Opus (cloud)"),
+                choice(claude(Some("sonnet")), "Claude Sonnet (cloud)"),
+                choice(claude(Some("haiku")), "Claude Haiku (cloud)"),
+                choice(claude(Some("fable")), "Claude Fable (cloud)"),
+                choice(claude(None), "Claude, default model (cloud)"),
+                choice(
+                    CliModel {
+                        tool: CliTool::Codex,
+                        model: None
+                    },
+                    "Codex, default model (cloud)"
+                ),
+            ]
+        );
+        assert_eq!(
+            menu.entries[2],
+            label("Rewrite: ⇧⌘R — Claude Sonnet (cloud)"),
+            "the cloud engine is always named"
+        );
+        assert_eq!(menu.entries[1], label("Dictate: ⇧⌘D"));
+    }
+
+    #[test]
+    fn rewrite_menu_has_no_cloud_section_without_clis() {
+        let menu = menu_model(&Config::defaults(Os::MacOs), &state(), Os::MacOs);
+
+        assert_eq!(submenu(&menu, "Rewrite model").len(), 4);
+    }
+
+    #[test]
+    fn rewrite_menu_lists_a_configured_cli_model_it_doesnt_offer() {
+        let pinned = claude(Some("claude-opus-5-5"));
+        let state = MenuState {
+            rewrite: RewriteEngine::Cli(pinned.clone()),
+            ..state()
+        };
+
+        let menu = menu_model(&Config::defaults(Os::MacOs), &state, Os::MacOs);
+
+        assert_eq!(
+            submenu(&menu, "Rewrite model")[4..],
+            [
+                MenuEntry::Separator,
+                label("Cloud — sends the selected text to the provider"),
+                MenuEntry::Choice {
+                    action: MenuAction::SelectCli(pinned),
+                    title: "Claude claude-opus-5-5 (cloud)".into(),
+                    checked: true,
                 },
             ]
         );
@@ -504,9 +644,20 @@ mod tests {
                 .iter()
                 .map(|entry| MenuAction::SelectModel(entry.model)),
         )
-        .chain(Style::ALL.map(MenuAction::SelectStyle));
+        .chain(Style::ALL.map(MenuAction::SelectStyle))
+        .chain(
+            CliTool::ALL
+                .into_iter()
+                .flat_map(cli::presets)
+                .chain([claude(Some("claude-opus-5-5"))])
+                .map(MenuAction::SelectCli),
+        );
 
         actions.for_each(|action| assert_eq!(MenuAction::from_id(&action.id()), Some(action)));
+        assert_eq!(
+            MenuAction::SelectCli(claude(Some("sonnet"))).id(),
+            "cli:claude-sonnet"
+        );
         assert_eq!(MenuAction::SelectModel(BASE_EN).id(), "model:base.en");
         assert_eq!(
             MenuAction::SelectStyle(Style::Technical).id(),
@@ -519,6 +670,9 @@ mod tests {
             "fix:camera",
             "style:",
             "style:pirate",
+            "cli:",
+            "cli:gemini",
+            "cli:claude:--tools",
         ]
         .iter()
         .for_each(|id| assert_eq!(MenuAction::from_id(id), None, "{id}"));

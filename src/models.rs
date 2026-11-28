@@ -1,6 +1,6 @@
 //! Where models live on disk, where they come from, and how Whisper is configured.
 
-use crate::config::{Choice, Language, ModelSize, RewriteModel, WhisperModel};
+use crate::config::{Choice, Language, ModelSize, RewriteEngine, RewriteModel, WhisperModel};
 use crate::platform::Os;
 use std::path::PathBuf;
 
@@ -178,13 +178,15 @@ pub const fn choose_whisper(choice: Choice<WhisperModel>) -> WhisperModel {
     }
 }
 
-/// The rewrite model to use: `auto` is `qwen3-1.7b`, the smallest one that
-/// reliably fixes broken grammar (`qwen3-0.6b` often doesn't; see issue #18).
+/// The rewrite engine to use: `auto` is `qwen3-1.7b`, the smallest local model that
+/// reliably fixes broken grammar (`qwen3-0.6b` often doesn't; see issue #18). `auto`
+/// is always local: a CLI engine sends text off the machine, so it is only ever used
+/// when the user names it.
 #[must_use]
-pub const fn choose_rewrite(choice: Choice<RewriteModel>) -> RewriteModel {
+pub fn choose_rewrite(choice: Choice<RewriteEngine>) -> RewriteEngine {
     match choice {
-        Choice::Fixed(model) => model,
-        Choice::Auto => RewriteModel::Qwen3_1_7B,
+        Choice::Fixed(engine) => engine,
+        Choice::Auto => RewriteEngine::Local(RewriteModel::Qwen3_1_7B),
     }
 }
 
@@ -445,11 +447,17 @@ mod tests {
 
         assert_eq!(choose_whisper(Choice::Auto), tiny_en);
         assert_eq!(choose_whisper(Choice::Fixed(LARGE)), LARGE);
-        assert_eq!(choose_rewrite(Choice::Auto), RewriteModel::Qwen3_1_7B);
         assert_eq!(
-            choose_rewrite(Choice::Fixed(RewriteModel::Gemma3_4B)),
-            RewriteModel::Gemma3_4B
+            choose_rewrite(Choice::Auto),
+            RewriteEngine::Local(RewriteModel::Qwen3_1_7B)
         );
+        let gemma = RewriteEngine::Local(RewriteModel::Gemma3_4B);
+        assert_eq!(choose_rewrite(Choice::Fixed(gemma.clone())), gemma);
+        let claude = RewriteEngine::Cli(crate::config::CliModel {
+            tool: crate::config::CliTool::Claude,
+            model: Some("sonnet".into()),
+        });
+        assert_eq!(choose_rewrite(Choice::Fixed(claude.clone())), claude);
         assert_eq!(
             Model::Rewrite(RewriteModel::Qwen3_0_6B).download_url(),
             "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"

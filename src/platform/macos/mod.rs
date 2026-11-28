@@ -10,7 +10,9 @@
 //! worker reaches the main thread through `MainRequest`s.
 #![allow(unsafe_code)]
 
+mod cli_rewriter;
 mod downloads;
+mod engine;
 mod facade;
 mod insert;
 mod notify;
@@ -23,7 +25,7 @@ mod tray;
 
 use crate::accelerator::Accelerator;
 use crate::app::{self, HotkeyLabels, Models};
-use crate::config::{self, Config, ConfigWarning, Style};
+use crate::config::{self, CliTool, Config, ConfigWarning, RewriteEngine, Style};
 use crate::facade::{ModelStatus, TrayStatus};
 use crate::logging;
 use crate::models::{self, Kind, Model};
@@ -31,6 +33,7 @@ use crate::onboarding;
 use crate::platform::bridge::Signal;
 use crate::platform::instance::{self, Instance};
 use crate::platform::{keymap, login, Os};
+use crate::rewrite::cli;
 use crate::tray::menu::{self, MenuState};
 use facade::{MacFacade, Setup};
 use global_hotkey::hotkey::HotKey;
@@ -63,10 +66,11 @@ pub(crate) enum MainRequest {
     SetStatus(TrayStatus),
     /// The download in progress, for the status line.
     Download(Option<(Kind, u8)>),
-    /// The models in use changed, so the menu's check marks must too.
+    /// The models in use or the CLIs found changed, so the menu must too.
     Models {
         speech: Model,
-        rewrite: Model,
+        rewrite: RewriteEngine,
+        clis: Vec<CliTool>,
     },
     /// The rewrite style changed, so the menu's check mark must too.
     Style(Style),
@@ -89,13 +93,15 @@ pub fn run() -> ! {
     let _instance = single_instance(config_path.as_deref());
     let (config, warnings) = config::load(config_path.as_deref(), Os::current());
     let speech = models::choose_whisper(config.dictation.model);
-    let rewrite = models::choose_rewrite(config.rewrite.model);
+    let rewrite = models::choose_rewrite(config.rewrite.model.clone());
+    let clis = cli_rewriter::detect(&config.rewrite);
     let models_dir = models::default_dir();
-    let pending = models::pending(
-        &[Model::Whisper(speech), Model::Rewrite(rewrite)],
-        |model| is_installed(models_dir.as_deref(), model),
-    );
-    let initial = initial_models(&pending);
+    let wanted: Vec<Model> = [Model::Whisper(speech)]
+        .into_iter()
+        .chain(rewrite.local().map(Model::Rewrite))
+        .collect();
+    let pending = models::pending(&wanted, |model| is_installed(models_dir.as_deref(), model));
+    let initial = initial_models(&pending, &rewrite, &clis, config_path.as_deref());
 
     let (signals_sender, signals) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -119,7 +125,8 @@ pub fn run() -> ! {
         cancel,
         proxy: proxy.clone(),
         speech,
-        rewrite,
+        rewrite: rewrite.clone(),
+        clis: clis.clone(),
         downloads,
         models_dir,
     };
@@ -137,7 +144,8 @@ pub fn run() -> ! {
             status: TrayStatus::Idle,
             download: None,
             speech: Model::Whisper(speech),
-            rewrite: Model::Rewrite(rewrite),
+            rewrite,
+            clis,
             style,
             missing: permissions::missing(),
             launch_at_login: launch_agent_path().is_some_and(|path| path.exists()),
@@ -239,9 +247,14 @@ impl MainLoop {
                 }
                 false
             }
-            MainRequest::Models { speech, rewrite } => {
+            MainRequest::Models {
+                speech,
+                rewrite,
+                clis,
+            } => {
                 self.state.speech = speech;
                 self.state.rewrite = rewrite;
+                self.state.clis = clis;
                 true
             }
             MainRequest::Style(style) => {
@@ -272,8 +285,14 @@ fn is_installed(dir: Option<&Path>, model: Model) -> bool {
     models::is_complete(model, size)
 }
 
-/// Each model is ready unless it still needs downloading.
-fn initial_models(pending: &[Model]) -> Models {
+/// Each model is ready unless it still needs downloading. A CLI engine is ready if
+/// it's installed and the user agreed to use it.
+fn initial_models(
+    pending: &[Model],
+    rewrite: &RewriteEngine,
+    clis: &[CliTool],
+    config_path: Option<&Path>,
+) -> Models {
     let status = |kind: Kind| {
         if pending.iter().any(|model| model.kind() == kind) {
             ModelStatus::Downloading { percent: 0 }
@@ -283,7 +302,14 @@ fn initial_models(pending: &[Model]) -> Models {
     };
     Models {
         speech: status(Kind::Speech),
-        rewrite: status(Kind::Rewrite),
+        rewrite: match rewrite {
+            RewriteEngine::Local(_) => status(Kind::Rewrite),
+            RewriteEngine::Cli(model) => cli::status(
+                model,
+                clis.contains(&model.tool),
+                cli_rewriter::consented(config_path, model.tool),
+            ),
+        },
     }
 }
 

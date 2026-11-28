@@ -27,7 +27,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: stable
+          # Not `stable`: Cargo 1.100 always uses its new build-dir layout, which puts
+          # OUT_DIR one folder deeper. llama-cpp-sys-2 (0.1.161 and earlier) finds the
+          # target folder by counting folders up from OUT_DIR, so it copies its dylibs
+          # to the wrong place and its build script panics. Move back to `stable` once
+          # llama-cpp-sys-2 handles the new layout.
+          toolchain: "1.99"
           components: rustfmt, clippy, llvm-tools-preview
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

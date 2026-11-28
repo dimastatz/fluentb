@@ -27,6 +27,19 @@ pub fn notification(title: &str, message: &str) -> String {
     )
 }
 
+/// A script that asks `message` in a dialog with a `cancel` and an `ok` button.
+/// `osascript` exits successfully only when `ok` is chosen.
+#[must_use]
+pub fn confirm_dialog(title: &str, message: &str, ok: &str, cancel: &str) -> String {
+    let (ok, cancel) = (string_literal(ok), string_literal(cancel));
+    format!(
+        "display dialog {} with title {} buttons {{{cancel}, {ok}}} default button {ok} \
+         cancel button {cancel} with icon caution",
+        string_literal(message),
+        string_literal(title)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,6 +50,15 @@ mod tests {
         assert_eq!(
             string_literal("say \"hi\"\\\n\tok\r"),
             "\"say \\\"hi\\\"\\\\\\n\\tok\\r\""
+        );
+    }
+
+    #[test]
+    fn builds_a_confirmation_dialog() {
+        assert_eq!(
+            confirm_dialog("fluentb", "Send \"it\"?", "Use Claude", "Cancel"),
+            "display dialog \"Send \\\"it\\\"?\" with title \"fluentb\" buttons {\"Cancel\", \
+             \"Use Claude\"} default button \"Use Claude\" cancel button \"Cancel\" with icon caution"
         );
     }
 
